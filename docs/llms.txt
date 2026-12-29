@@ -1,0 +1,33 @@
+# awpatch
+
+> Cryptographically verified security-patch delivery, approval-gated rollout, atomic rollback, and .awpack supply-chain packaging.
+
+Shipping automated security patches without Ed25519 signature checks, live RED->PATCH->GREEN proof verification, prod approval gates, and atomic rollback turns autonomous remediation into an unverified remote-mutation hazard.
+
+## Install
+
+```
+pip install awpatch
+```
+
+## Use it in 30 seconds
+
+Verify one signed security-patch bundle with `awpatch verify` and confirm any 1-byte tamper fails closed before deploying.
+
+## Composes with
+
+- [awseal](https://aitherium.github.io/awseal/) — Sign an artifact so a stranger can verify it.
+- [awpack](https://aitherium.github.io/awpack/) — First-party agent packs — the ones we build, versioned and installable on their own.
+- [awdk](https://aitherium.github.io/awdk/) — Build AI agent fleets — 3 lines, any backend, local or cloud.
+- [awdesk](https://aitherium.github.io/awdesk/) — Aither World Desk -- the desktop body of AitherOS Online: tray, avatars, decision cards, the Living Desktop as an overlay.
+- [awrise](https://aitherium.github.io/awrise/) — Wake an agent on a schedule, let it do one thing, and put it back to sleep.
+
+## Where it lives
+
+- Repo: https://github.com/Aitherium/awpatch
+- Docs: https://aitherium.github.io/awpatch/
+- Manifest (keys + the one-line adoption story): https://aitherium.github.io/awpatch/aither-manifest.json
+
+This repository is mirrored from the AitherOS monorepo by `.github/workflows/sync-awpatch.yml`; hand edits made here are overwritten on the next sync — change the source instead.
+
+Everything Aitherium, in one file for agents: https://aitherium.com/llms.txt
