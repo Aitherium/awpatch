@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "awpatch"
+version = "0.1.0"
+description = "Cryptographically signed security patch verification, approval-gated rollout, atomic rollback, and .awpack supply-chain packaging."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "cryptography>=41.0.0",
+    "awseal>=0.1.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+awpack = ["awdk>=3.8.0"]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+awpatch = "awpatch.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Aitherium/awpatch"
+Documentation = "https://aitherium.github.io/awpatch/"
+Repository = "https://github.com/Aitherium/awpatch.git"
+Issues = "https://github.com/Aitherium/awpatch/issues"
+
+[tool.setuptools]
+packages = ["awpatch"]
+license-files = ["LICENSE"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

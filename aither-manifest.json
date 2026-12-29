@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "1",
+  "name": "awpatch",
+  "description": "Verify, deploy, roll back, and .awpack-bundle Ed25519-signed security patches fail-closed.",
+  "url": "https://aitherium.github.io/awpatch/",
+  "repository": "https://github.com/Aitherium/awpatch",
+  "kind": "tool",
+  "status": "public",
+  "adopt": "Verify one signed security-patch bundle and fail closed on any 1-byte tamper.",
+  "pairs_with": [
+    "awseal",
+    "awpack",
+    "awdk",
+    "awdesk",
+    "awrise"
+  ],
+  "includes": [],
+  "metrics": {
+    "files": {
+      "value": 10,
+      "as_of": "2026-12-29T18:55:00+00:00"
+    },
+    "tests": {
+      "value": 1,
+      "as_of": "2026-12-29T18:55:00+00:00"
+    }
+  }
+}
