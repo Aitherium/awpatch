@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import shutil
 import tempfile
@@ -25,6 +24,7 @@ from .core import (
     AwpatchError,
     _encode_raw_file,
     _load_bundle_dict_from_source,
+    _safe_rel_path,
     fetch_signed_patch_bundle,
     verify_patch_bundle,
 )
@@ -269,10 +269,7 @@ def export_patch_awpack(
 
         # Write exact verified patch files + untouched original awseal.json
         for rel, content in bundle_dict["files_raw"].items():
-            rel_p = Path(str(rel))
-            if rel_p.is_absolute() or ".." in rel_p.parts:
-                raise AwpatchError(f"unsafe relative path in bundle: {rel!r}")
-            dst = patches_dir / rel_p
+            dst = _safe_rel_path(patches_dir, str(rel))
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(_encode_raw_file(content))
 
@@ -294,12 +291,12 @@ def export_patch_awpack(
         )
         manifest_lines = [
             f"id: {pid}",
-            f"name: awpatch Signed Rules ({bundle_id})",
+            f"name: {json.dumps(f'awpatch Signed Rules ({bundle_id})')}",
             f"version: {ver_str}",
             f"description: {json.dumps(desc)}",
             "category: tool_packs",
             "tier: free",
-            f"author: {author}",
+            f"author: {json.dumps(str(author))}",
             "tags: [security, awpatch, awpack, microsec, signed-rules]",
             "tool_modules: []",
             "entitlements: []",
@@ -344,7 +341,10 @@ def export_patch_awpack(
     awpack_path = out_dir / f"{pid}-{ver_str}.awpack"
     shutil.copy2(built.tarball, awpack_path)
     awpack_sha = hashlib.sha256(awpack_path.read_bytes()).hexdigest()
-    assert awpack_sha == built.sha256
+    if awpack_sha != built.sha256:
+        raise AwpatchError(
+            f"exported .awpack sha256 mismatch: {awpack_sha} != {built.sha256}"
+        )
     awpack_sha_path = out_dir / f"{awpack_path.name}.sha256"
     awpack_sha_path.write_text(
         f"{awpack_sha}  {awpack_path.name}\n", encoding="utf-8", newline="\n"

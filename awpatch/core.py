@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from awseal import keys as awseal_keys
 from awseal import seal as awseal_mod
@@ -147,6 +147,37 @@ def _extract_patch_records_from_files(files_raw: Dict[str, Any]) -> List[Dict[st
     return candidates
 
 
+def _safe_rel_path(base_dir: Path, rel: str, *, allow_seal_name: bool = False) -> Path:
+    """Resolve a bundle-relative path strictly inside ``base_dir`` (fail-closed)."""
+    raw = str(rel or "")
+    if not raw or "\x00" in raw or "\\" in raw:
+        raise AwpatchError(f"refusing unsafe relative path in bundle: {rel!r}")
+    if len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha():
+        raise AwpatchError(f"refusing drive-qualified path in bundle: {rel!r}")
+    rel_p = Path(raw)
+    if rel_p.is_absolute() or ".." in rel_p.parts or rel_p.parts in ((), (".",)):
+        raise AwpatchError(f"refusing unsafe relative path in bundle: {rel!r}")
+    if not allow_seal_name and rel_p.as_posix() == awseal_mod.SEAL_NAME:
+        raise AwpatchError(f"refusing reserved seal filename in files_raw: {rel!r}")
+    base_resolved = base_dir.resolve()
+    target = (base_resolved / rel_p).resolve()
+    if target == base_resolved or base_resolved not in target.parents:
+        raise AwpatchError(f"path escapes destination directory: {rel!r}")
+    return target
+
+
+def _parse_nonneg_int(value: Any, *, field: str, adv_id: str) -> Tuple[Optional[int], Optional[str]]:
+    if value is None:
+        return 0, None
+    if isinstance(value, bool):
+        return None, f"{adv_id}: {field} must be an integer, got bool ({value!r})"
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None, f"{adv_id}: {field} is not an integer ({value!r})"
+    return parsed, None
+
+
 def verify_red_patch_green_proofs(
     patches: Optional[Sequence[Dict[str, Any]]],
     *,
@@ -159,9 +190,9 @@ def verify_red_patch_green_proofs(
       - ``require_non_empty`` is True and zero patch records exist;
       - any patch has ``verified`` not strictly True;
       - any check inside ``checks`` (pre_patch_exploited, post_patch_attacker_blocked,
-        post_patch_rotated_ip_blocked, post_patch_benign_preserved) is not True;
+        post_patch_rotated_ip_blocked, post_patch_benign_preserved) is missing or not True;
       - any ``live_exploit_proof`` shows ``yaml_valid is False``, attacker/rotated-IP not 403,
-        ``leaked_bytes > 0``, or benign traffic not 200.
+        ``leaked_bytes != 0`` (or malformed), or benign traffic not 200.
     """
     records: List[Dict[str, Any]] = []
     if patches is not None:
@@ -183,6 +214,13 @@ def verify_red_patch_green_proofs(
             "errors": errors,
         }
 
+    required_checks = (
+        "pre_patch_exploited",
+        "post_patch_attacker_blocked",
+        "post_patch_rotated_ip_blocked",
+        "post_patch_benign_preserved",
+    )
+
     for idx, rec in enumerate(records):
         adv_id = str(rec.get("advisory_id") or rec.get("rule_id") or f"patch[{idx}]")
         if rec.get("verified") is not True:
@@ -194,23 +232,23 @@ def verify_red_patch_green_proofs(
             errors.append(f"{adv_id}: invalid patch status {status!r}")
             continue
 
-        checks = rec.get("checks") or rec.get("proof_checks")
-        if isinstance(checks, dict):
-            required_checks = (
-                "pre_patch_exploited",
-                "post_patch_attacker_blocked",
-                "post_patch_rotated_ip_blocked",
-                "post_patch_benign_preserved",
-            )
+        raw_checks = rec["checks"] if "checks" in rec else rec.get("proof_checks")
+        if raw_checks is not None:
+            if not isinstance(raw_checks, dict):
+                errors.append(f"{adv_id}: RED->PATCH->GREEN checks must be a dict")
+                continue
             missing_or_false = [
-                k for k in required_checks if k in checks and checks.get(k) is not True
+                k for k in required_checks if raw_checks.get(k) is not True
             ]
             if missing_or_false:
                 errors.append(f"{adv_id}: RED->PATCH->GREEN checks failed: {missing_or_false}")
                 continue
 
-        proof = rec.get("live_exploit_proof")
-        if isinstance(proof, dict):
+        if "live_exploit_proof" in rec and rec["live_exploit_proof"] is not None:
+            proof = rec["live_exploit_proof"]
+            if not isinstance(proof, dict):
+                errors.append(f"{adv_id}: live_exploit_proof must be a dict")
+                continue
             if proof.get("yaml_valid") is False:
                 errors.append(f"{adv_id}: live_exploit_proof.yaml_valid is False")
                 continue
@@ -224,18 +262,32 @@ def verify_red_patch_green_proofs(
                     errors.append(f"{adv_id}: post-patch exploit HTTP={after.get('http')!r} (expected 403)")
                     continue
                 resp = after.get("response") or {}
-                if isinstance(resp, dict) and int(resp.get("leaked_bytes", 0)) != 0:
-                    errors.append(f"{adv_id}: post-patch exploit leaked_bytes={resp.get('leaked_bytes')!r}")
-                    continue
+                if isinstance(resp, dict):
+                    leaked, err = _parse_nonneg_int(
+                        resp.get("leaked_bytes", 0), field="after_patch_exploit.leaked_bytes", adv_id=adv_id
+                    )
+                    if err:
+                        errors.append(err)
+                        continue
+                    if leaked != 0:
+                        errors.append(f"{adv_id}: post-patch exploit leaked_bytes={resp.get('leaked_bytes')!r}")
+                        continue
             rotated = proof.get("after_patch_rotated_ip_exploit")
             if isinstance(rotated, dict):
                 if rotated.get("http") not in (None, 403):
                     errors.append(f"{adv_id}: rotated-IP exploit HTTP={rotated.get('http')!r} (expected 403)")
                     continue
                 resp = rotated.get("response") or {}
-                if isinstance(resp, dict) and int(resp.get("leaked_bytes", 0)) != 0:
-                    errors.append(f"{adv_id}: rotated-IP exploit leaked_bytes={resp.get('leaked_bytes')!r}")
-                    continue
+                if isinstance(resp, dict):
+                    leaked, err = _parse_nonneg_int(
+                        resp.get("leaked_bytes", 0), field="rotated_ip_exploit.leaked_bytes", adv_id=adv_id
+                    )
+                    if err:
+                        errors.append(err)
+                        continue
+                    if leaked != 0:
+                        errors.append(f"{adv_id}: rotated-IP exploit leaked_bytes={resp.get('leaked_bytes')!r}")
+                        continue
             benign = proof.get("after_patch_benign")
             if isinstance(benign, dict) and benign.get("http") not in (None, 200):
                 errors.append(f"{adv_id}: benign request HTTP={benign.get('http')!r} (expected 200)")
@@ -430,11 +482,32 @@ def _verify_in_memory_bundle(
     if key_trusted is False:
         out["errors"].append(f"signer public key {seal.public_key[:16]}... is not trusted")
 
-    rpg = verify_red_patch_green_proofs(
-        bundle.get("patches"),
-        files_raw=files_raw,
-        require_non_empty=require_red_patch_green,
-    )
+    signed_records = _extract_patch_records_from_files(files_raw)
+    if signed_records:
+        rpg = verify_red_patch_green_proofs(
+            signed_records,
+            require_non_empty=require_red_patch_green,
+        )
+        # If outer unsigned `patches` was also supplied, ensure it does not introduce
+        # unverified/failing entries either (never allowing outer metadata to weaken signed proofs).
+        outer_patches = bundle.get("patches")
+        if outer_patches is not None:
+            outer_rpg = verify_red_patch_green_proofs(
+                outer_patches,
+                require_non_empty=False,
+            )
+            if not outer_rpg["ok"]:
+                rpg = {
+                    **rpg,
+                    "ok": False,
+                    "errors": list(rpg["errors"]) + list(outer_rpg["errors"]),
+                }
+    else:
+        rpg = verify_red_patch_green_proofs(
+            bundle.get("patches"),
+            files_raw=files_raw,
+            require_non_empty=require_red_patch_green,
+        )
     out["red_patch_green"] = rpg
     out["red_patch_green_ok"] = bool(rpg["ok"])
     if require_red_patch_green and not rpg["ok"]:
@@ -824,18 +897,18 @@ def verify_patch_bundle(
 
 
 def _is_prod_target(target: str) -> bool:
+    import re
+
     t = str(target or "").strip().lower()
     extra = {
         item.strip().lower()
         for item in os.environ.get("AWPATCH_PROD_TARGETS", "").split(",")
         if item.strip()
     }
-    return (
-        t in PROD_TARGETS
-        or t in extra
-        or t.startswith(("prod:", "prod-", "production:"))
-        or t.endswith("-prod")
-    )
+    if t in PROD_TARGETS or t in extra:
+        return True
+    tokens = [tok for tok in re.split(r"[:\-_./\s]+", t) if tok]
+    return any(tok in PROD_TARGETS for tok in tokens)
 
 
 def check_prod_approval_guard(
@@ -1067,9 +1140,17 @@ def get_patch_status(
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _snapshot_local_policy(policy_dir: Path, *, reason: str) -> Optional[Dict[str, Any]]:
@@ -1091,9 +1172,9 @@ def _snapshot_local_policy(policy_dir: Path, *, reason: str) -> Optional[Dict[st
     snap_dir.mkdir(parents=True, exist_ok=True)
 
     for rel in seal.files:
-        src = policy_dir / rel
+        src = _safe_rel_path(policy_dir, str(rel))
         if src.is_file():
-            dst = snap_dir / rel
+            dst = _safe_rel_path(snap_dir, str(rel))
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
     shutil.copy2(seal_path, snap_dir / awseal_mod.SEAL_NAME)
@@ -1160,28 +1241,33 @@ def _apply_local_policy(
             "errors": ver["errors"],
         }
 
+    files_raw = bundle["files_raw"]
+    # Validate ALL relative paths strictly BEFORE taking snapshots or writing any file!
+    resolved_targets: List[Tuple[str, Path, bytes]] = []
+    try:
+        for rel, content in files_raw.items():
+            target = _safe_rel_path(policy_dir, str(rel))
+            resolved_targets.append((str(rel), target, _encode_raw_file(content)))
+    except AwpatchError as exc:
+        return {
+            "ok": False,
+            "status": "unsafe_path",
+            "errors": [str(exc)],
+        }
+
     policy_dir.mkdir(parents=True, exist_ok=True)
     snap_meta = _snapshot_local_policy(policy_dir, reason=f"pre-apply:{bundle.get('bundle_id', 'local')}")
 
-    files_raw = bundle["files_raw"]
     written_files: List[str] = []
-    for rel, content in files_raw.items():
-        rel_path = Path(str(rel))
-        if rel_path.is_absolute() or ".." in rel_path.parts:
-            return {
-                "ok": False,
-                "status": "unsafe_path",
-                "errors": [f"refusing unsafe relative path in bundle: {rel!r}"],
-            }
-        target = policy_dir / rel_path
-        _atomic_write_bytes(target, _encode_raw_file(content))
-        written_files.append(str(rel))
+    for rel, target, raw_bytes in resolved_targets:
+        _atomic_write_bytes(target, raw_bytes)
+        written_files.append(rel)
 
-    # Remove any stale files inside policy_dir that are NOT in the new sealed file set
-    # so canonical `awseal verify <policy_dir>` stays 100% clean (zero extraneous files).
+    # Remove any stale files or symlinks inside policy_dir that are NOT in the new sealed
+    # file set so canonical `awseal verify <policy_dir>` stays 100% clean (zero extraneous files).
     keep_rel = {Path(str(rel)).as_posix() for rel in files_raw} | {awseal_mod.SEAL_NAME}
     for existing in list(policy_dir.rglob("*")):
-        if existing.is_file():
+        if existing.is_file() or existing.is_symlink():
             rel_posix = existing.relative_to(policy_dir).as_posix()
             if rel_posix not in keep_rel:
                 existing.unlink(missing_ok=True)
@@ -1453,7 +1539,14 @@ def _rollback_local_policy(
         }
 
     sid = str(chosen["snapshot_id"])
-    snap_dir = snap_root / sid
+    try:
+        snap_dir = _safe_rel_path(snap_root, sid)
+    except AwpatchError as exc:
+        return {
+            "ok": False,
+            "status": "snapshot_unsafe_id",
+            "errors": [f"unsafe snapshot_id {sid!r}: {exc}"],
+        }
     if not snap_dir.is_dir():
         return {
             "ok": False,
@@ -1500,18 +1593,33 @@ def _rollback_local_policy(
         }
 
     files_raw: Dict[str, bytes] = {}
-    for rel in seal.files:
-        files_raw[rel] = (snap_dir / rel).read_bytes()
+    restore_plan: List[Tuple[str, Path, bytes]] = []
+    try:
+        for rel in seal.files:
+            src_fp = _safe_rel_path(snap_dir, str(rel))
+            dst_fp = _safe_rel_path(policy_dir, str(rel))
+            raw_bytes = src_fp.read_bytes()
+            files_raw[str(rel)] = raw_bytes
+            restore_plan.append((str(rel), dst_fp, raw_bytes))
+    except (AwpatchError, OSError) as exc:
+        return {
+            "ok": False,
+            "status": "snapshot_unsafe_path",
+            "snapshot_id": sid,
+            "errors": [f"snapshot {sid} contains unsafe or unreadable file path: {exc}"],
+        }
 
-    # Atomically restore every verified file + awseal.json, cleaning any stale unsealed files
+    # Atomically restore every verified file + awseal.json first, then clean stale unsealed files
+    policy_dir.mkdir(parents=True, exist_ok=True)
+    for _rel, dst_fp, data in restore_plan:
+        _atomic_write_bytes(dst_fp, data)
+    _atomic_write_bytes(policy_dir / awseal_mod.SEAL_NAME, seal_path.read_bytes())
+
     keep_rel = {Path(str(rel)).as_posix() for rel in files_raw} | {awseal_mod.SEAL_NAME}
     for existing in list(policy_dir.rglob("*")):
-        if existing.is_file():
+        if existing.is_file() or existing.is_symlink():
             if existing.relative_to(policy_dir).as_posix() not in keep_rel:
                 existing.unlink(missing_ok=True)
-    for rel, data in files_raw.items():
-        _atomic_write_bytes(policy_dir / rel, data)
-    _atomic_write_bytes(policy_dir / awseal_mod.SEAL_NAME, seal_path.read_bytes())
 
     restored_mode = str(mode or chosen.get("mode") or "audit").strip().lower()
     state_doc = {
@@ -1547,6 +1655,20 @@ def _rollback_local_policy(
     }
 
 
+def _read_sealed_dir_files(seal_dir: Path, seal_dict: Dict[str, Any]) -> Dict[str, Any]:
+    """Read sealed files from ``seal_dir`` safely (rejecting path traversal)."""
+    files_raw: Dict[str, Any] = {}
+    for rel in (seal_dict.get("files") or {}).keys():
+        fp = _safe_rel_path(seal_dir, str(rel))
+        if fp.is_file():
+            raw = fp.read_bytes()
+            try:
+                files_raw[str(rel)] = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                files_raw[str(rel)] = raw
+    return files_raw
+
+
 def _load_bundle_dict_from_source(
     source: Union[str, Path, Dict[str, Any]],
     *,
@@ -1578,11 +1700,7 @@ def _load_bundle_dict_from_source(
                     break
             if seal_dir is not None:
                 seal_dict = json.loads((seal_dir / awseal_mod.SEAL_NAME).read_text(encoding="utf-8"))
-                files_raw_arc: Dict[str, str] = {}
-                for rel in (seal_dict.get("files") or {}).keys():
-                    fp = seal_dir / rel
-                    if fp.is_file():
-                        files_raw_arc[str(rel)] = fp.read_text(encoding="utf-8")
+                files_raw_arc = _read_sealed_dir_files(seal_dir, seal_dict)
                 subject = str(seal_dict.get("subject") or "")
                 bid = subject.split(":", 1)[1] if ":" in subject else p.stem
                 return {
@@ -1597,11 +1715,7 @@ def _load_bundle_dict_from_source(
             return parsed
     if p.is_dir() and (p / awseal_mod.SEAL_NAME).is_file():
         seal_dict = json.loads((p / awseal_mod.SEAL_NAME).read_text(encoding="utf-8"))
-        files_raw: Dict[str, str] = {}
-        for rel in (seal_dict.get("files") or {}).keys():
-            fp = p / rel
-            if fp.is_file():
-                files_raw[str(rel)] = fp.read_text(encoding="utf-8")
+        files_raw = _read_sealed_dir_files(p, seal_dict)
         return {
             "bundle_id": p.name,
             "signer_public_key_hex": str(seal_dict.get("public_key") or ""),

@@ -15,7 +15,6 @@ from awseal import keys as awseal_keys
 from awseal import seal as awseal_mod
 
 from awpatch import (
-    AwpatchError,
     apply_patch,
     check_prod_approval_guard,
     export_patch_awpack,
@@ -288,6 +287,7 @@ def test_export_awpack_roundtrip_and_awpack_manager_integration(
     mgr.subscribe("awpatch.rules", auto_apply="apply")
     # Also publish brick:awpatch stub into same index so dependency check resolves cleanly
     from adk.pack_manager import PackageEntry, publish_package
+
     from awpatch.awpack_bridge import _load_ed25519_signing_seed
 
     _, seed_hex, _ = _load_ed25519_signing_seed(key)
@@ -329,6 +329,7 @@ def test_export_awpack_roundtrip_and_awpack_manager_integration(
 
 def test_build_install_and_scan_zero_libc_microsec_binary(tmp_path: Path):
     import shutil
+
     from awpatch.microsec_bin import (
         build_and_install_microsec_binary,
         find_microsec_source,
@@ -362,3 +363,97 @@ def test_build_install_and_scan_zero_libc_microsec_binary(tmp_path: Path):
     verdict = scan["verdict"]
     assert verdict["severity"] == "CRITICAL"
     assert len(verdict.get("proof_sha256", "")) == 64
+
+
+def test_unsigned_outer_patches_cannot_override_unverified_signed_files_raw(tmp_path: Path) -> None:
+    key = awseal_keys.generate(tmp_path / "signing.key")
+    bad_bundle, _, pub_hex = _make_signed_bundle(
+        tmp_path, key_path=key, bundle_id="bad-signed", verified=False, leaked_bytes=16
+    )
+    # Attacker keeps valid Ed25519 signature over unverified files_raw, but injects forged outer patches
+    forged = json.loads(json.dumps(bad_bundle))
+    forged["patches"] = [
+        {
+            "advisory_id": "FAKE-PASS",
+            "verified": True,
+            "status": "verified_red_patch_green",
+            "checks": {
+                "pre_patch_exploited": True,
+                "post_patch_attacker_blocked": True,
+                "post_patch_rotated_ip_blocked": True,
+                "post_patch_benign_preserved": True,
+            },
+        }
+    ]
+    res = verify_patch_bundle(forged, expect_key=pub_hex)
+    assert res["ok"] is False
+    assert res["red_patch_green_ok"] is False
+
+
+def test_proof_validation_fails_closed_on_missing_checks_and_bad_leaked_bytes() -> None:
+    # Missing required key in checks dict must fail closed
+    partial_checks = [
+        {
+            "advisory_id": "PARTIAL-1",
+            "verified": True,
+            "checks": {"pre_patch_exploited": True},
+        }
+    ]
+    assert verify_red_patch_green_proofs(partial_checks)["ok"] is False
+
+    # Non-int / bool leaked_bytes must fail closed without crashing
+    bad_leaked = [
+        {
+            "advisory_id": "BAD-LEAK",
+            "verified": True,
+            "live_exploit_proof": {
+                "yaml_valid": True,
+                "after_patch_exploit": {"http": 403, "response": {"leaked_bytes": "not-an-int"}},
+            },
+        }
+    ]
+    res = verify_red_patch_green_proofs(bad_leaked)
+    assert res["ok"] is False
+    assert res["errors"]
+
+
+def test_prod_guard_catches_production_and_delimited_variants() -> None:
+    for target in (
+        "prod",
+        "production",
+        "production-node-01",
+        "us-east-prod-02",
+        "prod_cluster_a",
+        "app.prod",
+        "edge-production",
+    ):
+        g = check_prod_approval_guard([target])
+        assert g["allowed"] is False, f"expected {target!r} to require prod approval"
+    assert check_prod_approval_guard(["staging-node-01", "local"])["allowed"] is True
+
+
+def test_rollback_refuses_tampered_snapshot_id_traversal(tmp_path: Path) -> None:
+    policy_dir = tmp_path / "policy"
+    policy_dir.mkdir()
+    snap_root = policy_dir.parent / f".{policy_dir.name}.awpatch-snapshots"
+    snap_root.mkdir()
+    (snap_root / "index.json").write_text(
+        json.dumps([{"snapshot_id": "../../escape", "mode": "audit"}]),
+        encoding="utf-8",
+    )
+    res = rollback_patch(policy_dir=policy_dir)
+    assert res["ok"] is False
+    assert res["status"] == "snapshot_unsafe_id"
+
+
+def test_elf64_inspector_rejects_empty_or_truncated_headers_and_cli_selftest(tmp_path: Path) -> None:
+    from awpatch.cli import main
+    from awpatch.microsec_bin import inspect_static_elf64
+
+    fake_elf = tmp_path / "fake"
+    fake_elf.write_bytes(b"\x7fELF\x02\x01" + b"\x00" * 58)
+    info = inspect_static_elf64(fake_elf)
+    assert info["is_elf64"] is True
+    assert info["elf64_static_zero_libc"] is False
+
+    assert main(["--self-test"]) == 0
