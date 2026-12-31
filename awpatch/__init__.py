@@ -6,14 +6,6 @@ from .awpack_bridge import (
     export_patch_awpack,
     verify_patch_awpack,
 )
-from .microsec_bin import (
-    DEFAULT_INSTALL_PATH,
-    build_and_install_microsec_binary,
-    find_microsec_source,
-    inspect_static_elf64,
-    resolve_microsec_binary,
-    run_microsec_scan,
-)
 from .core import (
     DEFAULT_POLICY_DIR,
     DEFAULT_THREAT_FEED_URL,
@@ -27,6 +19,14 @@ from .core import (
     rollback_patch,
     verify_patch_bundle,
     verify_red_patch_green_proofs,
+)
+from .microsec_bin import (
+    DEFAULT_INSTALL_PATH,
+    build_and_install_microsec_binary,
+    find_microsec_source,
+    inspect_static_elf64,
+    resolve_microsec_binary,
+    run_microsec_scan,
 )
 
 __version__ = "0.1.0"

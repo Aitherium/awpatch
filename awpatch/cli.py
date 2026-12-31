@@ -8,16 +8,96 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+from . import __version__
 from .awpack_bridge import export_patch_awpack
-from .microsec_bin import build_and_install_microsec_binary, run_microsec_scan
 from .core import (
     DEFAULT_THREAT_FEED_URL,
     AwpatchError,
     apply_patch,
+    check_prod_approval_guard,
     get_patch_status,
     rollback_patch,
     verify_patch_bundle,
+    verify_red_patch_green_proofs,
 )
+from .microsec_bin import (
+    build_and_install_microsec_binary,
+    inspect_static_elf64,
+    run_microsec_scan,
+)
+
+
+def _run_self_test() -> int:
+    """Offline proof that awpatch fails closed on tamper, unapproved prod, and fake ELF64."""
+    import tempfile
+
+    from awseal import keys as awseal_keys
+    from awseal import seal as awseal_mod
+
+    failures: List[str] = []
+
+    def check(cond: bool, what: str) -> None:
+        if not cond:
+            failures.append(what)
+
+    with tempfile.TemporaryDirectory(prefix="awpatch-selftest-") as td:
+        root = Path(td)
+        key = awseal_keys.generate(root / "signing.key")
+        stage = root / "stage"
+        stage.mkdir()
+        rec = {
+            "advisory_id": "SELFTEST-001",
+            "rule_id": "RULE-001",
+            "verified": True,
+            "status": "verified_red_patch_green",
+            "checks": {
+                "pre_patch_exploited": True,
+                "post_patch_attacker_blocked": True,
+                "post_patch_rotated_ip_blocked": True,
+                "post_patch_benign_preserved": True,
+            },
+        }
+        files_raw = {"active_rules.json": json.dumps([rec]) + "\n"}
+        (stage / "active_rules.json").write_text(files_raw["active_rules.json"], encoding="utf-8")
+        seal = awseal_mod.sign(stage, key_path=key, subject="selftest:v1")
+        bundle = {
+            "bundle_id": "selftest-v1",
+            "signer_public_key_hex": seal.public_key,
+            "awseal": seal.to_dict(),
+            "files_raw": files_raw,
+            "patches": [rec],
+        }
+        check(
+            verify_patch_bundle(bundle, expect_key=seal.public_key)["ok"] is True,
+            "valid bundle passes",
+        )
+        tampered = json.loads(json.dumps(bundle))
+        tampered["files_raw"]["active_rules.json"] += " "
+        check(
+            verify_patch_bundle(tampered, expect_key=seal.public_key)["ok"] is False,
+            "1-byte tamper fails closed",
+        )
+        check(
+            verify_patch_bundle(bundle, expect_key="00" * 32)["ok"] is False,
+            "untrusted signer key fails closed",
+        )
+        check(
+            check_prod_approval_guard(["production-node-01"])["allowed"] is False,
+            "unapproved prod target is blocked",
+        )
+        check(verify_red_patch_green_proofs([])["ok"] is False, "empty proofs refused")
+        fake_elf = root / "fake.elf"
+        fake_elf.write_bytes(b"\x7fELF\x02\x01" + b"\x00" * 58)
+        check(
+            inspect_static_elf64(fake_elf)["elf64_static_zero_libc"] is False,
+            "empty/truncated ELF64 rejected",
+        )
+
+    if failures:
+        print(json.dumps({"ok": False, "failures": failures}, indent=2), file=sys.stderr)
+        return 1
+    print(json.dumps({"ok": True, "checks": 6, "version": __version__}, indent=2))
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,8 +108,10 @@ def build_parser() -> argparse.ArgumentParser:
             "endpoint rollout, atomic rollback, and .awpack supply-chain packaging."
         ),
     )
+    p.add_argument("--version", action="version", version=f"awpatch {__version__}")
+    p.add_argument("--self-test", action="store_true", help="Run offline fail-closed self-test")
     p.add_argument("--base-url", default=None, help=f"AitherThreatFeed URL (default: {DEFAULT_THREAT_FEED_URL})")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command")
 
     # verify
     pv = sub.add_parser("verify", help="Verify Ed25519 awseal + RED->PATCH->GREEN receipts (fail-closed)")
@@ -98,6 +180,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.self_test:
+        return _run_self_test()
+    if not args.command:
+        parser.print_help()
+        return 2
 
     try:
         if args.command == "verify":
