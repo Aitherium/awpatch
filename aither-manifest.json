@@ -1,14 +1,18 @@
 {
   "schemaVersion": "1",
   "name": "awpatch",
-  "description": "Verify, deploy, roll back, and .awpack-bundle Ed25519-signed security patches fail-closed.",
+  "version": "0.2.0",
+  "description": "Universal fail-closed patch & progressive-rollout engine with pluggable drivers, headroom/snapshot preflight, CycloneDX VEX receipts, and .awpack packaging.",
   "url": "https://aitherium.github.io/awpatch/",
   "repository": "https://github.com/Aitherium/awpatch",
   "kind": "tool",
   "status": "public",
-  "adopt": "Verify one signed security-patch bundle and fail closed on any 1-byte tamper.",
+  "adopt": "Plan, preflight, progressively roll out, and atomically roll back signed security & config patches fail-closed.",
   "pairs_with": [
     "awseal",
+    "awstorage",
+    "awrecover",
+    "awdit",
     "awpack",
     "awdk",
     "awdesk",
@@ -17,12 +21,12 @@
   "includes": [],
   "metrics": {
     "files": {
-      "value": 10,
-      "as_of": "2026-12-29T18:55:00+00:00"
+      "value": 15,
+      "as_of": "2027-01-01T19:50:00+00:00"
     },
     "tests": {
-      "value": 1,
-      "as_of": "2026-12-29T18:55:00+00:00"
+      "value": 2,
+      "as_of": "2027-01-01T19:50:00+00:00"
     }
   }
 }

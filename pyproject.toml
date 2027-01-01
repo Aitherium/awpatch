@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "awpatch"
-version = "0.1.0"
-description = "Cryptographically signed security patch verification, approval-gated rollout, atomic rollback, and .awpack supply-chain packaging."
+version = "0.2.0"
+description = "Universal fail-closed patch & progressive-rollout engine: pluggable drivers, headroom/snapshot preflight, canary->bake->ring->prod rollout, VEX receipts, and .awpack packaging."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }

@@ -70,7 +70,7 @@ def _http_json(
     timeout: float = 15.0,
 ) -> Tuple[int, Any]:
     data = None
-    headers = {"User-Agent": "awpatch/0.1.0", "Accept": "application/json"}
+    headers = {"User-Agent": "awpatch/0.2.0", "Accept": "application/json"}
     if payload is not None:
         data = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -675,7 +675,9 @@ def _verify_archive_bundle(
         sig_hex = sig_sidecar.read_text(encoding="utf-8").strip()
         try:
             from cryptography.exceptions import InvalidSignature
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PublicKey,
+            )
         except ImportError:
             out["bundle_signature_ok"] = False
             out["errors"].append("cryptography unavailable for bundle signature verification")

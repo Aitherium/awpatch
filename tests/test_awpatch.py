@@ -6,13 +6,13 @@ import json
 import sys
 from pathlib import Path
 
-_PKG_DIR = str(Path(__file__).resolve().parents[1])
-if sys.path[:1] != [_PKG_DIR]:
-    sys.path.insert(0, _PKG_DIR)
-
 import pytest
 from awseal import keys as awseal_keys
 from awseal import seal as awseal_mod
+
+_PKG_DIR = str(Path(__file__).resolve().parents[1])
+if sys.path[:1] != [_PKG_DIR]:
+    sys.path.insert(0, _PKG_DIR)
 
 from awpatch import (
     apply_patch,
@@ -286,11 +286,10 @@ def test_export_awpack_roundtrip_and_awpack_manager_integration(
     assert sync_res[0]["verified"] is True
     mgr.subscribe("awpatch.rules", auto_apply="apply")
     # Also publish brick:awpatch stub into same index so dependency check resolves cleanly
-    from adk.pack_manager import PackageEntry, publish_package
-
     from awpatch.awpack_bridge import _load_ed25519_signing_seed
 
     _, seed_hex, _ = _load_ed25519_signing_seed(key)
+    from adk.pack_manager import PackageEntry, publish_package
     publish_package(
         repo_index,
         PackageEntry(
